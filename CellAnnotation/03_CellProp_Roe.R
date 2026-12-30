@@ -8,6 +8,210 @@ library(dplyr)
 setwd("E:\\AID cohort\\code\\result")
 #pbmc1<-readRDS("50_t3k_full_backup.rds")
 pbmc1<-readRDS("PBMC1.rds")
+
+####20261013 (remove stack plot on the right, adding prop classification on the top)
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+library(ggrepel)
+library(tidyverse)
+library(dplyr)
+library(scales)
+library(RColorBrewer)
+library(scales);library(patchwork)
+
+my_colors <- c("Naive CD4 T"="#847AB3","Non-naive CD4 T"="#C8BBD5","Naive CD8 T"="#F6E1EE","Non-naive CD8 T"="#0B71AB","NK"="#96AF95","B cell"="#003D81","Monocyte"="#F49D5C","LDG"="#C95968","Plasma"="#B3D1E7","Erythrocyte"="#FFEFC1","Platelet"="#B3928B","UTC"="#86C7B4","DC"="#F0E442","pDC"="#B07A99","Basophil"="#8C2522")
+fixed_level1_order <- c("DC","Monocyte","pDC","LDG","Basophil","B cell","Plasma","Naive CD4 T","Non-naive CD4 T","Naive CD8 T","Non-naive CD8 T","UTC","NK","Erythrocyte","Platelet")
+
+
+pal_orrd <- brewer.pal(n = 9, name = "OrRd")
+pal_orrd_100 <- colorRampPalette(pal_orrd)(1000)
+pal_orrd <- rev(brewer.pal(n = 9, name = "RdGy"))
+pal_orrd_100 <- colorRampPalette(pal_orrd)(101)
+pal_orrd_100<-pal_orrd_100[30:100]
+
+gene_list <- list(
+  "NFKB pathway" = c("TNFAIP3", "IRAK2", "NOD2", "RELA","IL1R1","TLR1"),
+  "Uncategorized" = c("ADA2", "ELF4", "CSF3R", "STAT4"),
+  "Osteoclast function" = c("ACP5", "OGFRL1"),
+  "Ca2+_flux-PLC" = c("PLCG2", "PLCG1"),
+  "Endolysosomal_nucleic_acid_sensing" = c("UNC93B1", "TLR8", "TLR7","PLD4", "TRAF3"),
+  "Arachidonic acid metabolism" = c("TBXAS1"),
+  "Inflammasome_IL-1β" = c("NLRC4", "NLRP3", "PSTPIP1", "CDC42", "LPIN2"),
+  "Immune_metabolic" = c("LACC1", "SLC7A7"),
+  "PP" = c("polygenic"),
+  "HC" = c("wide-type"),
+  "Inborn_errors_of_cell_death" = c("RIPK1", "TNFRSF1A", "OTULIN", "RNF31"),
+  "Negative_regulation_of_IFN-I" = c("ISG15", "USP18", "SOCS1"),
+  "Cytoskeleton_and_small_GTPase" = c("GNAI2", "KRAS"),
+  "TBK1_IRF3" = c("STING", "TREX1", "IFIH1", "COPA"),
+  "Protein_homeostasis" = c("UBA1", "PSMD12"))
+
+plot_RoE_label_heatmap <- function(seurat_obj,gene_list,group_type=c("condition","gene"),
+                                   freq_mode=c("global_raw","global_norm","subgroup_raw","subgroup_norm"),
+                                   legend_key_size=0.5,color_vec=NULL,
+                                   band_line_color="#4472C4",
+                                   tier_colors=c("<1%"="#847AB3","1-5%"="#D1929B","5-10%"="#C6D199",">10%"="#0B71AB"),
+                                   tier_breaks=c(0.01,0.05,0.10),tier_labels=c("<1%","1-5%","5-10%",">10%")){
+  library(dplyr);library(stringr);library(tidyverse);library(RColorBrewer);library(patchwork)
+  group_type<-match.arg(group_type);freq_mode<-match.arg(freq_mode)
+  meta <- seurat_obj@meta.data
+  meta$Level1 <- factor(meta$Level1,levels=fixed_level1_order)
+  level2_order <- meta %>% distinct(Level1,Level2) %>% arrange(Level1,Level2) %>% pull(Level2) %>% unique()
+  meta$Level2 <- factor(meta$Level2,levels=level2_order)
+  target_last <- c("SLE","JIA","KD","HC")
+  fixed_pathway_order <- c("NFKB pathway","Osteoclast function","Ca2+_flux-PLC","Endolysosomal_nucleic_acid_sensing","Arachidonic acid metabolism","Inflammasome_IL-1β","Immune_metabolic","Inborn_errors_of_cell_death","Negative_regulation_of_IFN-I","Cytoskeleton_and_small_GTPase","TBK1_IRF3","Protein_homeostasis","Uncategorized")
+  prop_color <- if(is.null(color_vec)) colorRampPalette(rev(brewer.pal(n=9,name="RdGy")))(101)[30:100] else colorRampPalette(color_vec)(100)
+  if(group_type=="condition"){
+    gene_map <- stack(gene_list);colnames(gene_map) <- c("gene","condition0")
+    meta$condition0 <- gene_map$condition0[match(meta$gene,gene_map$gene)]
+    meta <- meta %>% mutate(condition=case_when(str_detect(samples,"SLE")~"SLE",str_detect(samples,"JIA")~"JIA",str_detect(samples,"KD")~"KD",str_detect(samples,"HC")~"HC",TRUE~condition0))
+    tbl <- table(meta$condition,meta$Level2);row_var <- "condition"
+  }else{
+    gene_map <- stack(gene_list);colnames(gene_map) <- c("gene","pathway")
+    meta$pathway <- gene_map$pathway[match(meta$gene,gene_map$gene)]
+    meta <- meta %>% mutate(gene2=gene) %>% mutate(gene2=case_when(str_detect(samples,"SLE")~"SLE",str_detect(samples,"JIA")~"JIA",str_detect(samples,"KD")~"KD",str_detect(samples,"HC")~"HC",TRUE~gene2))
+    tbl <- table(meta$gene2,meta$Level2);row_var <- "gene2"
+  }
+  cell_custom_order <- levels(meta$Level2);cell_order <- intersect(cell_custom_order,colnames(tbl))
+  obs_mat <- as.data.frame.matrix(tbl);obs_mat <- obs_mat[,match(cell_order,colnames(obs_mat))]
+  total <- sum(obs_mat);row_sum <- rowSums(obs_mat);col_sum <- colSums(obs_mat)
+  E <- outer(row_sum,col_sum)/total;RoE <- obs_mat/E;RoE_fix <- RoE[,cell_order]
+  freq <- as.data.frame(t(apply(obs_mat,1,function(x)as.numeric(x/sum(x)))));colnames(freq) <- colnames(obs_mat)
+  freq_norm <- as.data.frame(apply(freq,2,function(x)(x-min(x))/(max(x)-min(x))))
+  subcol <- c("DC0","Mono0","B0","Plasma0","NnCD4T0","NnCD8T0","UTC0","NK0");subgroup_freq <- data.frame()
+  for(i in 1:nrow(obs_mat)){
+    y <- obs_mat[i,];y1 <- data.frame(value=as.numeric(y),cells=colnames(y))
+    y1$subcol <- sapply(y1$cells,function(x){hit<-subcol[sapply(subcol,function(z)grepl(paste0("^",z),x))];if(length(hit)>0)hit[1]else"total"})
+    y1 <- y1 %>% group_by(subcol) %>% mutate(total_groups=sum(value),prop=value/total_groups)
+    y2 <- as.numeric(y1$prop);names(y2) <- y1$cells;subgroup_freq <- rbind(subgroup_freq,y2)
+  }
+  colnames(subgroup_freq) <- colnames(obs_mat);rownames(subgroup_freq) <- rownames(obs_mat)
+  subgroup_freq_norm <- as.data.frame(apply(subgroup_freq,2,function(x)(x-min(x))/(max(x)-min(x))))
+  grade_mat <- matrix("",nrow=nrow(RoE_fix),ncol=ncol(RoE_fix),dimnames=dimnames(RoE_fix))
+  for(i in seq_len(nrow(RoE_fix))){
+    for(j in seq_len(ncol(RoE_fix))){
+      v <- RoE_fix[i,j];grade_mat[i,j] <- case_when(v<=1~"-",v>1&v<=2~"+",v>2&v<=4~"++",TRUE~"+++")
+    }
+  }
+  all_rows <- rownames(RoE_fix);disease_rows <- intersect(target_last,all_rows)
+  if(group_type=="condition"){
+    pathway_rows <- intersect(fixed_pathway_order,all_rows);row_order <- c(pathway_rows,disease_rows)
+  }else{
+    gene_path_df <- distinct(meta,gene2,pathway) %>% filter(!gene2%in%target_last)
+    gene_path_df$pathway <- factor(gene_path_df$pathway,levels=fixed_pathway_order)
+    sorted_gene <- gene_path_df %>% arrange(pathway,gene2) %>% pull(gene2)
+    row_order <- c(sorted_gene,disease_rows)
+  }
+  RoE_final <- RoE_fix[row_order,];freq_final <- freq[row_order,cell_order]
+  freq_norm_final <- freq_norm[row_order,cell_order];subgroup_freq_final <- subgroup_freq[row_order,cell_order]
+  subgroup_freq_norm_final <- subgroup_freq_norm[row_order,cell_order];grade_final <- grade_mat[row_order,cell_order]
+  plot_mat <- switch(freq_mode,global_raw=freq_final,global_norm=freq_norm_final,subgroup_raw=subgroup_freq_final,subgroup_norm=subgroup_freq_norm_final)
+  short_cell_label <- function(nm)if(str_detect(nm,"_"))str_split(nm,"_")[[1]][1]else nm
+  band_df <- do.call(rbind,lapply(colnames(freq_final),function(ct){
+    v <- freq_final[,ct]; nf <- sum(v>=0.01); nh <- sum(v>=0.10)
+    b <- case_when(nf==0~"Rare",nf>=12~"Universal",nf<=2~"Specialized",nh>=1~"Shared",TRUE~"Shared")
+    data.frame(Level2=ct,n_found=nf,n_high=nh,band=b,stringsAsFactors=F)
+  }))
+  l1_map2 <- meta %>% distinct(Level2,Level1) %>% left_join(band_df,by="Level2") %>%
+    mutate(band=factor(band,levels=c("Universal","Shared","Specialized","Rare"))) %>%
+    arrange(band,Level1,Level2)
+  cell_order_band <- l1_map2$Level2
+  bounds_idx <- which(as.character(l1_map2$band[-1]) != as.character(l1_map2$band[-nrow(l1_map2)])) + 0.5
+  band_pos <- data.frame(Level2=cell_order_band, idx=seq_along(cell_order_band),
+                         band=as.character(l1_map2$band))
+  band_centers <- band_pos %>% group_by(band) %>% summarise(x=mean(idx), .groups="drop")
+  df_prop <- as.data.frame(plot_mat) %>% rownames_to_column(row_var) %>% pivot_longer(-all_of(row_var),names_to="cell_full",values_to="prop_val")
+  df_roe <- as.data.frame(RoE_final) %>% rownames_to_column(row_var) %>% pivot_longer(-all_of(row_var),names_to="cell_full",values_to="RoE")
+  df_grade <- as.data.frame(grade_final) %>% rownames_to_column(row_var) %>% pivot_longer(-all_of(row_var),names_to="cell_full",values_to="roe_grade")
+  plot_df <- df_prop %>% inner_join(df_roe,by=c(row_var,"cell_full")) %>% inner_join(df_grade,by=c(row_var,"cell_full"))
+  plot_df$cell_full <- factor(plot_df$cell_full,levels=cell_order_band)
+  plot_df[[row_var]] <- factor(plot_df[[row_var]],levels=row_order)
+  n_rows <- length(row_order)
+  x_text_theme <- element_text(angle=45,hjust=1,vjust=0.3,colour="black",size=7)
+  p_main <- ggplot(plot_df,aes(x=cell_full,y=.data[[row_var]])) +
+    geom_tile(aes(fill=prop_val),color="white",linewidth=0.3) +
+    geom_text(aes(label=roe_grade),size=2.5,color="black") +
+    geom_vline(xintercept=bounds_idx,linetype="dashed",color=band_line_color,linewidth=0.4) +
+    annotate("text",x=band_centers$x,y=n_rows+0.5,label=band_centers$band,size=3.5,fontface="bold",color=band_line_color) +
+    scale_fill_gradientn(colours=prop_color,name="Proportion") +
+    labs(x=NULL,y=NULL) +
+    guides(fill=guide_colorbar(barwidth=legend_key_size*8,barheight=legend_key_size)) +
+    theme_classic() + theme(axis.text.x=x_text_theme,axis.text.y=element_text(colour="black"),axis.ticks=element_blank(),panel.border=element_rect(color="black",fill=NA,linewidth=0.6),legend.text=element_text(colour="black"),legend.title=element_text(colour="black"),legend.position="top",plot.margin=margin(20,5,5,5)) +
+    scale_x_discrete(labels=function(x)sapply(x,short_cell_label))
+  pie_src <- as.data.frame(freq_final) %>% rownames_to_column(row_var) %>%
+    pivot_longer(-all_of(row_var), names_to="cell_full", values_to="prop") %>%
+    mutate(tier=cut(prop, breaks=c(-Inf,tier_breaks,Inf), labels=tier_labels),
+           cell_full=factor(cell_full,levels=cell_order_band))
+  pie_list <- lapply(seq_along(cell_order_band), function(i) {
+    ct <- cell_order_band[i]
+    ggplot(pie_src %>% filter(cell_full==ct), aes(x=1, y=prop, fill=tier)) +
+      geom_col(width=1, color=NA, linewidth=0) + coord_polar("y") +
+      scale_fill_manual(values=tier_colors, drop=FALSE, guide="none") + theme_void() + theme(legend.position="none", plot.margin=margin(0,0,0,0))
+  })
+  p_pies <- wrap_plots(pie_list, ncol=length(cell_order_band))
+  p_combine <- p_pies / p_main + plot_layout(heights=c(1,4))
+  plot_mat_out <- as.data.frame(freq_final) %>% rownames_to_column("group") %>%
+    pivot_longer(-group, names_to="Level2", values_to="proportion") %>%
+    pivot_wider(names_from=group, values_from=proportion) %>%
+    arrange(match(Level2, cell_order_band))
+  band_table <- l1_map2 %>% select(Level1,Level2,band,n_found,n_high) %>%
+    left_join(plot_mat_out, by="Level2")
+  return(list(full_plot=p_combine,
+              band_table=band_table,
+              global_raw=freq_final,
+              global_norm=freq_norm_final,
+              subgroup_raw=subgroup_freq_final,
+              subgroup_norm=subgroup_freq_norm_final,
+              RoE_matrix=RoE_final,
+              grade_matrix=grade_final))
+}
+
+r1 <- plot_RoE_label_heatmap(pbmc1,gene_list,group_type="condition",freq_mode="global_raw")
+#r2 <- plot_RoE_label_heatmap(pbmc1,gene_list,group_type="condition",freq_mode="global_norm")
+#r3 <- plot_RoE_label_heatmap(pbmc1,gene_list,group_type="condition",freq_mode="subgroup_raw")
+r4 <- plot_RoE_label_heatmap(pbmc1,gene_list,group_type="condition",freq_mode="subgroup_norm")
+#print(r1$full_plot)
+#print(r2$full_plot)
+#print(r3$full_plot)
+print(r4$full_plot)
+View(r4$band_table)
+roe_prop_list<-list(
+  global_raw=r4$global_raw,
+  global_norm=r4$global_norm,
+  subgroup_raw=r4$subgroup_raw,
+  subgroup_norm=r4$subgroup_norm,
+  band_table=r4$band_table
+)
+write.xlsx(roe_prop_list,file="E:\\AID cohort\\code\\CellAnnotation\\ROE_prop_band.xlsx")
+
+rowSums(r4$global_raw)#all 1
+
+####备注解释
+# 1. **global_raw**：在每个条件内部，把所有 Level2 亚群的细胞数加和为该条件总细胞数，每个亚群的比例 = 亚群细胞数 / 条件总细胞数。每一行（条件）加和为 1。
+# 2. **global_norm**：在 global_raw 基础上，对每一列（亚群）做 min-max 归一化：(x - min) / (max - min)。消除亚群间固有丰度差异，只保留 "哪个条件该亚群相对更高" 的模式。
+# 3. **subgroup_raw**：只在同一谱系组（DC0/Mono0/B0/Plasma0/NnCD4T0/NnCD8T0/UTC0/NK0，其余单群归 total）内部重新归一化。比如 Monocyte 下有 Mono01–Mono05，这五个亚群在每个条件内加和为 1，各自比例是占 Monocyte 的比例，而不是占全血的比例。
+# 4. **subgroup_norm**：在 subgroup_raw 基础上，对每一列做 min-max 归一化。
+# 
+# **RoE（Observed/Expected）：**
+#   
+#   构造条件 × 亚群的列联表 O [i,j]。
+# 
+# - 行和 R [i] = 条件 i 总细胞数
+# - 列和 C [j] = 亚群 j 在所有条件中的总细胞数
+# - 总数 T = 全部细胞数
+# - 期望 E [i,j] = R [i] × C [j] / T
+# - RoE[i,j] = O[i,j] / E[i,j]
+# 
+# RoE = 1 表示该亚群在该条件下的比例和总体一致；>1 富集；<1 缺失。等级：≤1 标 "-"，1–2 标 "+"，2–4 标 "++"，>4 标 "+++"。
+# band	条件
+# Rare	n_found = 0
+# Specialized	n_found ≤ 2
+# Universal	n_found ≥ 12
+# Shared	n_found 在 3-11 之间，且 n_high ≥ 1
+# （兜底）Shared	n_found 在 3-11 之间，但 n_high = 0
+
+
 Idents(pbmc1)<-"harmony_clusters"
 pbmc1<-RenameIdents(pbmc1,
                     '0' = 'Naive CD4 T','1' = 'Non-naive CD8 T','2' = 'B cell',
@@ -530,6 +734,8 @@ library(dplyr)
 library(stringr)
 library(tidyverse)
 library(scales)
+library(colorspace)
+library(RColorBrewer)
 #color_palette <- colorRampPalette(c("#E6F7E6", "#B2E8D8", "#80D8D8", "#3388BB", "#0055BB"))(20)
 #color_palette2 <- colorRampPalette(c("#F0F9E8","#D9F0D3","#BDE0C0","#9FD1B0","#7FC2B0","#60B3B3","#40A3B6","#2093B9","#0083BC","#0070AA","#005E99","#004C88"))(100)
 
@@ -1063,8 +1269,8 @@ out_condition_count <- plot_RoE_prop_square_bubble(
 )
 out_condition_count$figure
 
-######2 add 4 forms: original counts, min-max normalized; and subgroup divided
-
+###primary fig S3D
+######2 add 4 forms: original counts, min-max normalized; and subgroup divided,using this in Fig S3D
 #' Square bubble plot with RoE enrichment and multi-mode cell proportion mapping
 #' @param seurat_obj Seurat object, meta must have Level1,Level2,samples,gene columns
 #' @param gene_list Named list mapping pathways/genes to gene vectors
@@ -1133,7 +1339,7 @@ legend_key_size=0.5,color_vec=NULL){
   grade_mat <- matrix("",nrow=nrow(RoE_fix),ncol=ncol(RoE_fix),dimnames=dimnames(RoE_fix))
   for(i in seq_len(nrow(RoE_fix))){
     for(j in seq_len(ncol(RoE_fix))){
-      v <- RoE_fix[i,j];grade_mat[i,j] <- case_when(v<=1~"-",v>1&v<=2~"+",v>2&v<=4~"++",TRUE~"+++")
+      v <- RoE_fix[i,j];grade_mat[i,j] <- case_when(v<1~"-",v>1&v<=2~"+",v>2&v<=4~"++",TRUE~"+++")
     }
   }
   all_rows <- rownames(RoE_fix);disease_rows <- intersect(target_last,all_rows)
@@ -1168,7 +1374,7 @@ legend_key_size=0.5,color_vec=NULL){
   plot_df_filter[[row_var]] <- factor(plot_df_filter[[row_var]],levels=row_order)
   plot_df_filter <- plot_df_filter %>% left_join(cell_level1_map,by=c("cell_full"="Level2"))
   plot_df_filter$Level1 <- factor(plot_df_filter$Level1,levels=fixed_level1_order)
-  x_text_theme <- element_text(angle=90,hjust=1,vjust=0.3,colour="black")
+  x_text_theme <- element_text(angle=45,hjust=1,vjust=0.3,colour="black")
   p_main <- ggplot(plot_df_filter,aes(x=cell_full,y=.data[[row_var]])) + geom_point(aes(size=size_grade,fill=prop_val),shape=22,stroke=0) + scale_fill_gradientn(colours=prop_color,limits=range(plot_df_filter$prop_val,na.rm=T)) + scale_size(name="RoE level",breaks=c(base_point_size*0.3*0.75,base_point_size*0.6*0.75,base_point_size*0.9*0.75,base_point_size*1.2*0.75),labels=c("0-1","1-2","2-4",">4"),range=range(plot_df_filter$size_grade)) + labs(fill=fill_lab,x=NULL,y=NULL) + guides(fill=guide_colorbar(barwidth=legend_key_size*8,barheight=legend_key_size),size=guide_legend(keywidth=legend_key_size,keyheight=legend_key_size,reverse=T)) + theme_classic() + theme(axis.text.x=x_text_theme,axis.text.y=element_text(colour="black"),axis.ticks.x=element_blank(),axis.ticks.y=element_blank(),panel.border=element_blank(),axis.line=element_blank(),legend.text=element_text(colour="black"),legend.title=element_text(colour="black"),legend.position="top",legend.box="horizontal") + scale_x_discrete(labels=function(x)sapply(x,short_cell_label))
   # Prepare percentage fill bar data, fix undefined stat_full
   stat_raw <- plot_df_filter %>% filter(RoE > 2) %>% group_by(.data[[row_var]],Level1) %>% summarise(count=n(),.groups="drop")
@@ -1188,7 +1394,7 @@ legend_key_size=0.5,color_vec=NULL){
               raw_freq=freq_final,
               raw_freqnorm=freq_norm_final,
               subgroup_freq=subgroup_freq_final,
-              subgroup_freqnorm=subgroup_freq_norm_final))
+              subgroup_freqnorm=subgroup_freq_norm_final,gradeROE=grade_mat))
 }
 
 res <- plot_RoE_prop_square_bubble(seurat_obj=pbmc1,gene_list=gene_list,
@@ -1197,6 +1403,16 @@ legend_key_size=0.47,color_vec=pal_orrd_100)
 
 res$full_plot
 res$lowRoE_summary
+View(res$gradeROE)
+
+x<-res$lowRoE_summary$cell_lineage
+resCell<-c()
+for(i in 1:length(x)){
+  
+  resCell<-c(resCell,unique(unlist(strsplit(x[i],split=","))))
+}
+unique(resCell)
+
 
 #####3 cell prop for each sample at Level2, and compare with different status (HC MP PP)
 library(Seurat)
@@ -1408,14 +1624,14 @@ box_norm <- ggplot(
     fill = NA, 
     width = 0.7, 
     linewidth = 0.6, 
-    outlier.shape = NA # 不绘制箱线自带离群点
+    outlier.shape = NA 
   ) +
   geom_jitter(
     position = position_jitterdodge(
       jitter.width = 0.15,
       dodge.width = 0.8
     ),
-    size = 0.8, # 缩小散点尺寸
+    size = 0.8,
     alpha = 0.7
   ) +
   scale_color_manual(values = status_col) +
