@@ -239,9 +239,9 @@ plot_scCODA_bubble <- function(input_dir, csv_file) {
 }
 plot_scCODA_bubble(
   input_dir = "./",
-  csv_file = "0829scCODA_condition_out.csv")
+  csv_file = "1011scCODA_condition_out.csv")
 
-###(2) discreat
+###(2) discreat 1011 changed match rules for naive cd4 and naive cd8 t cells
 #' Generate scCODA Bubble Plot V2
 #' @title plot_scCODA_bubble2
 #' @description Visualize filtered scCODA compositional test bubble chart.
@@ -316,21 +316,26 @@ plot_scCODA_bubble2 <- function(input_dir,
   
   df_clean <- df_filter %>%
     mutate(
-      CellShort = str_extract(`Cell Type`, "^[A-Za-z0-9]+"),
+      # Subtypes keep first segment (DC01, Plasma01); broad lineages without numeric subtype keep full name
+      CellShort = case_when(
+        `Cell Type` %in% c("Naive CD4 T", "Naive CD8 T") ~ `Cell Type`,
+        TRUE ~ str_extract(`Cell Type`, "^[A-Za-z0-9]+")
+      ),
+      # Match broad lineage on the ORIGINAL Cell Type, so "Naive CD4 T" / "Naive CD8 T" are not truncated before matching
       Level1 = case_when(
-        str_detect(CellShort, "^DC") ~ "DC",
-        str_detect(CellShort, "^Mono") ~ "Monocyte",
-        CellShort == "pDC" ~ "pDC",
-        CellShort == "LDG" ~ "LDG",
-        CellShort == "Basophil" ~ "Basophil",
-        str_detect(CellShort, "^B") ~ "B cell",
-        str_detect(CellShort, "^Plasma") ~ "Plasma",
-        str_detect(CellShort, "^Naive CD4") ~ "Naive CD4 T",
-        str_detect(CellShort, "^NnCD4T") ~ "Non-naive CD4 T",
-        str_detect(CellShort, "^Naive CD8") ~ "Naive CD8 T",
-        str_detect(CellShort, "^NnCD8T") ~ "Non-naive CD8 T",
-        str_detect(CellShort, "^UTC") ~ "UTC",
-        str_detect(CellShort, "^NK") ~ "NK"
+        str_detect(`Cell Type`, "^DC")        ~ "DC",
+        str_detect(`Cell Type`, "^Mono")      ~ "Monocyte",
+        `Cell Type` == "pDC"                  ~ "pDC",
+        `Cell Type` == "LDG"                  ~ "LDG",
+        `Cell Type` == "Basophil"             ~ "Basophil",
+        str_detect(`Cell Type`, "^B")         ~ "B cell",
+        str_detect(`Cell Type`, "^Plasma")    ~ "Plasma",
+        str_detect(`Cell Type`, "^Naive CD4") ~ "Naive CD4 T",
+        str_detect(`Cell Type`, "^NnCD4T")    ~ "Non-naive CD4 T",
+        str_detect(`Cell Type`, "^Naive CD8") ~ "Naive CD8 T",
+        str_detect(`Cell Type`, "^NnCD8T")    ~ "Non-naive CD8 T",
+        str_detect(`Cell Type`, "^UTC")       ~ "UTC",
+        str_detect(`Cell Type`, "^NK")        ~ "NK"
       ),
       Level1 = factor(Level1, levels = c(
         "DC",
@@ -362,7 +367,7 @@ plot_scCODA_bubble2 <- function(input_dir,
       ),
       Group = factor(Group, levels = group_levels)
     ) %>%
-    filter(!is.na(Level1)) %>% # 
+    filter(!is.na(Level1)) %>%
     arrange(Level1, CellShort) %>%
     mutate(CellShort = factor(CellShort, levels = unique(CellShort)))
   
@@ -397,10 +402,10 @@ plot_scCODA_bubble2 <- function(input_dir,
   return(p)
 }
 
-
+setwd("E:\\AID cohort\\code\\CellAnnotation")
 p_05 <- plot_scCODA_bubble2(
   input_dir = "./",
-  csv_file = "0829scCODA_condition_out.csv",
+  csv_file = "1011scCODA_condition_out.csv",
   fc_cutoff = 0.5
 )
 
@@ -550,12 +555,12 @@ combine_scCODA_scatter_grid <- function(plot_list, ncol = 4) {
 
 plot_collection <- plot_scCODA_scatter_allgroups(
   input_dir = "./",
-  csv_file = "0829scCODA_condition_out.csv",
+  csv_file = "1011scCODA_condition_out.csv",
   inc_cutoff = 0.6)
 all_grid <- combine_scCODA_scatter_grid(plot_collection, ncol = 4)
 all_grid
 
-#######4 0829 revised patial change and most results is consistent with previous figure1E
+#######4 0829 revised patial change and most results is consistent with previous figure1E 这个是直接第一版本的时候的函数 但是没注意到Naive CD4T, Naive CD8 T 这两个会匹配失败的问题 上面的是更改过的 这里还是当时用的原来的版本
 plot_scCODA_bubble2 <- function(df_raw,
                                 fc_cutoff = 0.5,
                                 tier_color_vec = NULL) {
@@ -703,5 +708,473 @@ p_05 <- plot_scCODA_bubble2(df_raw = allsccoda2, fc_cutoff = 0.5)
 
 
 
+################################Forest version
+####(1) Combine the plots into multiple rows, with FC on the x-axis and cell types on the y-axis; the layout is very messy
+setwd("E:/AID cohort/code/CellAnnotation")
+plot_scCODA_forest_facet <- function(input_dir,
+                                     csv_file,
+                                     pip_cutoff = 0.8,
+                                     fc_cutoff = 0.5,
+                                     ncol = 4) {
+  library(tidyverse)
+  
+  group_order <- c(
+    "KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+    "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I",
+    "Inborn_errors_of_cell_death", "Immune_metabolic", "Inflammasome_IL-1β",
+    "Arachidonic acid metabolism", "Endolysosomal_nucleic_acid_sensing",
+    "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway"
+  )
+  direction_col <- c("Up (vs control)" = "#E53935", "Down (vs control)" = "#283593")
+  
+  df_raw <- read.csv(paste0(input_dir, csv_file), check.names = TRUE)
+  # AID condition_out uses 'Group'; JIA used 'Contrast' -> unify
+  if (!"Contrast" %in% names(df_raw) && "Group" %in% names(df_raw)) df_raw$Contrast <- df_raw$Group
+  
+  df_sig <- df_raw %>%
+    filter(Significant == "True",
+           Inclusion.probability >= pip_cutoff,
+           abs(log2FC) >= fc_cutoff) %>%
+    mutate(
+      CellShort = case_when(
+        Cell.Type %in% c("Naive CD4 T", "Naive CD8 T") ~ Cell.Type,
+        TRUE ~ str_extract(Cell.Type, "^[A-Za-z0-9]+")
+      ),
+      Direction = ifelse(log2FC > 0, "Up (vs control)", "Down (vs control)")
+    ) %>%
+    filter(Contrast %in% group_order) %>%
+    mutate(Contrast = factor(Contrast, levels = group_order))
+  
+  if (nrow(df_sig) == 0) stop("No cells pass filter.")
+  
+  # Within each facet sort by log2FC desc (up on top, down below)
+  df_sig <- df_sig %>%
+    group_by(Contrast) %>%
+    arrange(Contrast, desc(log2FC), .by_group = TRUE) %>%
+    ungroup() %>%
+    mutate(y = factor(paste(Contrast, CellShort, sep = "||"),
+                      levels = unique(paste(Contrast, CellShort, sep = "||"))))
+  
+  p <- ggplot(df_sig, aes(x = log2FC, y = y)) +
+    geom_vline(xintercept = 0, linetype = "dashed", color = "black", linewidth = 0.4) +
+    geom_errorbarh(aes(xmin = HDI.3., xmax = HDI.97., color = Direction),
+                   height = 0.18, linewidth = 0.4) +
+    geom_point(aes(color = Direction), size = 2.2) +
+    scale_color_manual(values = direction_col, name = NULL) +
+    scale_y_discrete(labels = function(z) sub("^.*\\|\\|", "", z)) +
+    facet_wrap(~Contrast, scales = "free", ncol = ncol) +
+    labs(x = "log2FC (cell proportion vs control)", y = NULL) +
+    theme_classic() +
+    theme(
+      panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.6),
+      panel.grid.major.x = element_line(colour = "grey90", linewidth = 0.25, linetype = "dashed"),
+      axis.text = element_text(size = 9, colour = "black"),
+      axis.title = element_text(colour = "black"),
+      axis.ticks = element_line(colour = "black"),
+      legend.position = "bottom",
+      strip.background = element_rect(fill = "white", color = "black"),
+      strip.text = element_text(colour = "black", size = 9)
+    )
+  return(p)
+}
+
+p_forest <- plot_scCODA_forest_facet("./", "1011scCODA_condition_out.csv")
 
 
+####(2) Arrange the plots in two rows, with logFC on the y-axis, a shared axis, and cell types on the x-axis
+plot_scCODA_forest_vertical <- function(input_dir,
+                                        csv_file,
+                                        pip_cutoff = 0.8,
+                                        fc_cutoff = 0.5,
+                                        nrow = 2,
+                                        free_y = FALSE) {
+  library(tidyverse)
+  
+  group_order <- c(
+    "KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+    "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I",
+    "Inborn_errors_of_cell_death", "Immune_metabolic", "Inflammasome_IL-1β",
+    "Arachidonic acid metabolism", "Endolysosomal_nucleic_acid_sensing",
+    "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway"
+  )
+  direction_col <- c("Up (vs control)" = "#E53935", "Down (vs control)" = "#283593")
+  
+  df_raw <- read.csv(paste0(input_dir, csv_file), check.names = TRUE)
+  # AID condition_out uses 'Group'; JIA used 'Contrast' -> unify
+  if (!"Contrast" %in% names(df_raw) && "Group" %in% names(df_raw)) df_raw$Contrast <- df_raw$Group
+  
+  df_sig <- df_raw %>%
+    filter(Significant == "True",
+           Inclusion.probability >= pip_cutoff,
+           abs(log2FC) >= fc_cutoff) %>%
+    mutate(
+      CellShort = case_when(
+        Cell.Type %in% c("Naive CD4 T", "Naive CD8 T") ~ Cell.Type,
+        TRUE ~ str_extract(Cell.Type, "^[A-Za-z0-9]+")
+      ),
+      Direction = ifelse(log2FC > 0, "Up (vs control)", "Down (vs control)")
+    ) %>%
+    filter(Contrast %in% group_order) %>%
+    mutate(Contrast = factor(Contrast, levels = group_order))
+  
+  if (nrow(df_sig) == 0) stop("No cells pass filter.")
+  
+  # Within each facet sort by log2FC desc (left = highest up, right = lowest down)
+  df_sig <- df_sig %>%
+    group_by(Contrast) %>%
+    arrange(Contrast, desc(log2FC), .by_group = TRUE) %>%
+    ungroup() %>%
+    mutate(x = factor(paste(Contrast, CellShort, sep = "||"),
+                      levels = unique(paste(Contrast, CellShort, sep = "||"))))
+  
+  p <- ggplot(df_sig, aes(x = x, y = log2FC)) +
+    geom_hline(yintercept = 0, linetype = "dashed", color = "black", linewidth = 0.4) +
+    geom_errorbar(aes(ymin = HDI.3., ymax = HDI.97., color = Direction),
+                  width = 0.18, linewidth = 0.4) +
+    geom_point(aes(color = Direction), size = 2.2) +
+    scale_color_manual(values = direction_col, name = NULL) +
+    scale_x_discrete(labels = function(z) sub("^.*\\|\\|", "", z)) +
+    facet_wrap(~Contrast, nrow = nrow, scales = if (free_y) "free" else "free_x") +
+    labs(x = NULL, y = "log2FC (cell proportion vs control)") +
+    theme_classic() +
+    theme(
+      panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.6),
+      panel.grid.major.y = element_line(colour = "grey90", linewidth = 0.25, linetype = "dashed"),
+      axis.text = element_text(size = 9, colour = "black"),
+      axis.text.x = element_text(angle = 45, hjust = 1, colour = "black"),
+      axis.title = element_text(colour = "black"),
+      axis.ticks = element_line(colour = "black"),
+      legend.position = "bottom",
+      strip.background = element_rect(fill = "white", color = "black"),
+      strip.text = element_text(colour = "black", size = 9)
+    )
+  return(p)
+}
+
+# nrow=2 -> 8 cols x 2 rows；nrow=1 -> 16cols x 1 row
+p_forest_v <- plot_scCODA_forest_vertical("./", "1011scCODA_condition_out.csv", nrow = 2)
+
+
+#################################
+#################################
+#################################
+library(Seurat)
+library(ggplot2)
+library(dplyr)
+library(ggrepel)
+library(tidyverse)
+library(stringr)
+library(patchwork)
+library(cowplot)
+setwd("E:/AID cohort/code/CellAnnotation/")
+######1 1011 select results: log2FC absolute > 0.5,&& Inclusion probability > 0.8
+plot_scCODA_bubble3 <- function(input_dir,
+                                csv_file,
+                                fc_cutoff = 0.5,
+                                pip_cutoff = 0.8,
+                                style = c("discrete", "continuous", "hybrid")) {
+  library(tidyverse)
+  style <- match.arg(style)
+  
+  group_raw_order <- c("KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+                       "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I", "Inborn_errors_of_cell_death",
+                       "Immune_metabolic", "Inflammasome_IL-1β", "Arachidonic acid metabolism",
+                       "Endolysosomal_nucleic_acid_sensing", "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway")
+  group_levels <- rev(group_raw_order)
+  
+  default_tier_palette <- c("< -2"="#283593", "-2 ~ -1"="#5C6BC0", "-1 ~ 0"="#BBDEFB",
+                            "0 ~ 1"="#FFCCBC", "1 ~ 2"="#E53935", "> 2"="#B71C1C")
+  
+  df_raw <- read_csv(paste0(input_dir, csv_file), show_col_types = FALSE)
+  df_filter <- df_raw %>%
+    filter(Significant == TRUE, abs(log2FC) >= fc_cutoff, `Inclusion probability` >= pip_cutoff)
+  
+  if (nrow(df_filter) == 0) stop("No cells pass filter.")
+  
+  df_clean <- df_filter %>%
+    mutate(
+      CellShort = case_when(
+        `Cell Type` %in% c("Naive CD4 T", "Naive CD8 T") ~ `Cell Type`,
+        TRUE ~ str_extract(`Cell Type`, "^[A-Za-z0-9]+")
+      ),
+      Level1 = case_when(
+        str_detect(`Cell Type`, "^DC")        ~ "DC",
+        str_detect(`Cell Type`, "^Mono")      ~ "Monocyte",
+        `Cell Type` == "pDC"                  ~ "pDC",
+        `Cell Type` == "LDG"                  ~ "LDG",
+        `Cell Type` == "Basophil"             ~ "Basophil",
+        str_detect(`Cell Type`, "^B")         ~ "B cell",
+        str_detect(`Cell Type`, "^Plasma")    ~ "Plasma",
+        str_detect(`Cell Type`, "^Naive CD4") ~ "Naive CD4 T",
+        str_detect(`Cell Type`, "^NnCD4T")    ~ "Non-naive CD4 T",
+        str_detect(`Cell Type`, "^Naive CD8") ~ "Naive CD8 T",
+        str_detect(`Cell Type`, "^NnCD8T")    ~ "Non-naive CD8 T",
+        str_detect(`Cell Type`, "^UTC")       ~ "UTC",
+        str_detect(`Cell Type`, "^NK")        ~ "NK"
+      ),
+      Level1 = factor(Level1, levels = c("DC","Monocyte","pDC","LDG","Basophil","B cell","Plasma",
+                                         "Naive CD4 T","Non-naive CD4 T","Naive CD8 T","Non-naive CD8 T","UTC","NK")),
+      IncTier = case_when(
+        `Inclusion probability` < 0.5 ~ "Low (<0.5)",
+        `Inclusion probability` < 0.8 ~ "Medium (0.5~0.8)",
+        TRUE ~ "High (≥0.8)"
+      ),
+      FcTier = case_when(
+        log2FC < -2 ~ "< -2", log2FC < -1 ~ "-2 ~ -1", log2FC < 0 ~ "-1 ~ 0",
+        log2FC < 1 ~ "0 ~ 1", log2FC < 2 ~ "1 ~ 2", TRUE ~ "> 2"
+      ),
+      Group = factor(Group, levels = group_levels)
+    ) %>%
+    filter(!is.na(Level1)) %>%
+    arrange(Level1, CellShort) %>%
+    mutate(CellShort = factor(CellShort, levels = unique(CellShort)))
+  
+  p <- ggplot(df_clean, aes(x = CellShort, y = Group)) +
+    theme_bw() +
+    theme(
+      panel.grid = element_line(color = "gray92", linewidth = 0.2),
+      legend.title = element_blank(),
+      legend.key.height = unit(0.4, "cm"),
+      legend.key.width = unit(0.35, "cm"),
+      axis.text = element_text(size = 9, color = "black"),
+      axis.ticks = element_line(color = "black"),
+      axis.text.x = element_text(angle = 45, hjust = 1, color = "black"),
+      legend.text = element_text(color = "black"),
+      plot.margin = margin(5, 5, 5, 5)
+    ) +
+    labs(x = NULL, y = NULL)
+  
+  if (style == "discrete") {
+    p <- p +
+      geom_point(aes(color = FcTier, size = IncTier), alpha = 0.9, stroke = 0) +
+      scale_color_manual(values = default_tier_palette) +
+      scale_size_manual(values = c("Low (<0.5)"=2, "Medium (0.5~0.8)"=4, "High (≥0.8)"=5.5))
+  } else if (style == "continuous") {
+    p <- p +
+      geom_point(aes(color = log2FC, size = `Inclusion probability`), alpha = 0.9, stroke = 0) +
+      scale_color_gradient2(low = "#283593", mid = "white", high = "#B71C1C", midpoint = 0) +
+      scale_size_continuous(range = c(1.5, 5.5))
+  } else {
+    p <- p +
+      geom_point(aes(color = log2FC, size = IncTier), alpha = 0.9, stroke = 0) +
+      scale_color_gradient2(low = "#283593", mid = "white", high = "#B71C1C", midpoint = 0) +
+      scale_size_manual(values = c("Low (<0.5)"=2, "Medium (0.5~0.8)"=4, "High (≥0.8)"=5.5))
+  }
+  return(p)
+}
+
+p_disc <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "discrete")# 这个的话 还是设置离散值 能够看懂明显颜色差距
+p_cont <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "continuous")#这个的话 差距不大 所以颜色梯度拉不开 按照 inclu prob 的数值去映射气泡图的大小
+p_hyb  <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "hybrid")#这个按照log FC的 数值去映射颜色 inclu prob的大小都一样
+
+
+######2 changing bubble as heatmap
+####(1) “The no-result areas are white filled squares with white outlines.
+plot_scCODA_heatmap <- function(input_dir,
+                                csv_file,
+                                fc_cutoff = 0.5,
+                                pip_cutoff = 0.8,
+                                style = c("continuous", "discrete")) {
+  library(tidyverse)
+  style <- match.arg(style)
+  
+  group_raw_order <- c("KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+                       "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I", "Inborn_errors_of_cell_death",
+                       "Immune_metabolic", "Inflammasome_IL-1β", "Arachidonic acid metabolism",
+                       "Endolysosomal_nucleic_acid_sensing", "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway")
+  group_levels <- rev(group_raw_order)
+  
+  default_tier_palette <- c("< -2"="#283593", "-2 ~ -1"="#5C6BC0", "-1 ~ 0"="#BBDEFB",
+                            "0 ~ 1"="#FFCCBC", "1 ~ 2"="#E53935", "> 2"="#B71C1C")
+  
+  df_raw <- read_csv(paste0(input_dir, csv_file), show_col_types = FALSE)
+  
+  # Full cell ordering from ALL cells (axis stays stable across filters); Level1 matched on original Cell Type
+  df_all <- df_raw %>%
+    mutate(
+      CellShort = case_when(
+        `Cell Type` %in% c("Naive CD4 T", "Naive CD8 T") ~ `Cell Type`,
+        TRUE ~ str_extract(`Cell Type`, "^[A-Za-z0-9]+")
+      ),
+      Level1 = case_when(
+        str_detect(`Cell Type`, "^DC")        ~ "DC",
+        str_detect(`Cell Type`, "^Mono")      ~ "Monocyte",
+        `Cell Type` == "pDC"                  ~ "pDC",
+        `Cell Type` == "LDG"                  ~ "LDG",
+        `Cell Type` == "Basophil"             ~ "Basophil",
+        str_detect(`Cell Type`, "^B")         ~ "B cell",
+        str_detect(`Cell Type`, "^Plasma")    ~ "Plasma",
+        str_detect(`Cell Type`, "^Naive CD4") ~ "Naive CD4 T",
+        str_detect(`Cell Type`, "^NnCD4T")    ~ "Non-naive CD4 T",
+        str_detect(`Cell Type`, "^Naive CD8") ~ "Naive CD8 T",
+        str_detect(`Cell Type`, "^NnCD8T")    ~ "Non-naive CD8 T",
+        str_detect(`Cell Type`, "^UTC")       ~ "UTC",
+        str_detect(`Cell Type`, "^NK")        ~ "NK"
+      ),
+      Level1 = factor(Level1, levels = c("DC","Monocyte","pDC","LDG","Basophil","B cell","Plasma",
+                                         "Naive CD4 T","Non-naive CD4 T","Naive CD8 T","Non-naive CD8 T","UTC","NK"))
+    )
+  
+  cell_order <- df_all %>%
+    distinct(Level1, CellShort) %>%
+    arrange(Level1, CellShort) %>%
+    pull(CellShort)
+  
+  df_filter <- df_all %>%
+    filter(Significant == TRUE, abs(log2FC) >= fc_cutoff, `Inclusion probability` >= pip_cutoff)
+  if (nrow(df_filter) == 0) stop("No cells pass filter.")
+  
+  df_clean <- df_filter %>%
+    mutate(
+      FcTier = case_when(
+        log2FC < -2 ~ "< -2", log2FC < -1 ~ "-2 ~ -1", log2FC < 0 ~ "-1 ~ 0",
+        log2FC < 1 ~ "0 ~ 1", log2FC < 2 ~ "1 ~ 2", TRUE ~ "> 2"
+      ),
+      CellShort = factor(CellShort, levels = cell_order),
+      Group = factor(Group, levels = group_levels)
+    )
+  
+  # x positions where Level1 block changes (vertical dividers)
+  l1seq <- df_all %>% distinct(Level1, CellShort) %>% arrange(match(CellShort, cell_order))
+  bounds <- which(as.character(l1seq$Level1[-1]) != as.character(l1seq$Level1[-nrow(l1seq)])) + 0.5
+  
+  if (style == "continuous") {
+    p <- ggplot(df_clean, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = log2FC), color = "white", linewidth = 0.4) +
+      scale_fill_gradient2(low = "#283593", mid = "white", high = "#B71C1C",
+                           midpoint = 0, na.value = "white")
+  } else {
+    p <- ggplot(df_clean, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = FcTier), color = "white", linewidth = 0.4) +
+      scale_fill_manual(values = default_tier_palette, na.value = "white")
+  }
+  
+  p <- p +
+    geom_vline(xintercept = bounds, color = "grey75", linewidth = 0.3) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      panel.border = element_rect(color = "black", linewidth = 0.6),
+      legend.title = element_blank(),
+      axis.text = element_text(size = 9, color = "black"),
+      axis.ticks = element_line(color = "black"),
+      axis.text.x = element_text(angle = 45, hjust = 1, color = "black"),
+      legend.text = element_text(color = "black"),
+      plot.margin = margin(5, 5, 5, 5)
+    ) +
+    labs(x = NULL, y = NULL)
+  return(p)
+}
+
+p_hm_cont <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "continuous")
+p_hm_disc <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "discrete")
+
+
+######(2) “The no-result areas are gray filled squares with white outlines.
+plot_scCODA_heatmap <- function(input_dir,
+                                csv_file,
+                                fc_cutoff = 0.05,
+                                pip_cutoff = 0.8,
+                                style = c("continuous", "discrete")) {
+  library(tidyverse)
+  library(tidyr)
+  style <- match.arg(style)
+  
+  group_raw_order <- c("KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+                       "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I", "Inborn_errors_of_cell_death",
+                       "Immune_metabolic", "Inflammasome_IL-1β", "Arachidonic acid metabolism",
+                       "Endolysosomal_nucleic_acid_sensing", "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway")
+  group_levels <- rev(group_raw_order)
+  
+  default_tier_palette <- c("< -2"="#283593", "-2 ~ -1"="#5C6BC0", "-1 ~ 0"="#BBDEFB",
+                            "0 ~ 1"="#FFCCBC", "1 ~ 2"="#E53935", "> 2"="#B71C1C")
+  
+  df_raw <- read_csv(paste0(input_dir, csv_file), show_col_types = FALSE)
+  
+  df_all <- df_raw %>%
+    mutate(
+      CellShort = case_when(
+        `Cell Type` %in% c("Naive CD4 T", "Naive CD8 T") ~ `Cell Type`,
+        TRUE ~ str_extract(`Cell Type`, "^[A-Za-z0-9]+")
+      ),
+      Level1 = case_when(
+        str_detect(`Cell Type`, "^DC")        ~ "DC",
+        str_detect(`Cell Type`, "^Mono")      ~ "Monocyte",
+        `Cell Type` == "pDC"                  ~ "pDC",
+        `Cell Type` == "LDG"                  ~ "LDG",
+        `Cell Type` == "Basophil"             ~ "Basophil",
+        str_detect(`Cell Type`, "^B")         ~ "B cell",
+        str_detect(`Cell Type`, "^Plasma")    ~ "Plasma",
+        str_detect(`Cell Type`, "^Naive CD4") ~ "Naive CD4 T",
+        str_detect(`Cell Type`, "^NnCD4T")    ~ "Non-naive CD4 T",
+        str_detect(`Cell Type`, "^Naive CD8") ~ "Naive CD8 T",
+        str_detect(`Cell Type`, "^NnCD8T")    ~ "Non-naive CD8 T",
+        str_detect(`Cell Type`, "^UTC")       ~ "UTC",
+        str_detect(`Cell Type`, "^NK")        ~ "NK"
+      ),
+      Level1 = factor(Level1, levels = c("DC","Monocyte","pDC","LDG","Basophil","B cell","Plasma",
+                                         "Naive CD4 T","Non-naive CD4 T","Naive CD8 T","Non-naive CD8 T","UTC","NK"))
+    )
+  
+  cell_order_full <- df_all %>%
+    distinct(Level1, CellShort) %>%
+    arrange(Level1, CellShort) %>%
+    pull(CellShort)
+  
+  df_filter <- df_all %>%
+    filter(Significant == TRUE, abs(log2FC) >= fc_cutoff, `Inclusion probability` >= pip_cutoff)
+  if (nrow(df_filter) == 0) stop("No cells pass filter.")
+  
+  df_sig <- df_filter %>%
+    mutate(
+      FcTier = case_when(
+        log2FC < -2 ~ "< -2", log2FC < -1 ~ "-2 ~ -1", log2FC < 0 ~ "-1 ~ 0",
+        log2FC < 1 ~ "0 ~ 1", log2FC < 2 ~ "1 ~ 2", TRUE ~ "> 2"
+      )
+    )
+  
+  # Drop cell columns that never have a qualifying hit -> narrower matrix
+  cell_order <- intersect(cell_order_full, df_sig$CellShort)
+  df_sig <- df_sig %>%
+    mutate(CellShort = factor(CellShort, levels = cell_order),
+           Group = factor(Group, levels = group_levels))
+  
+  # Complete only over the retained cells x all groups: non-significant combos draw as light-grey
+  df_grid <- df_sig %>% complete(CellShort, Group)
+  
+  l1seq <- df_all %>%
+    distinct(Level1, CellShort) %>%
+    filter(CellShort %in% cell_order) %>%
+    arrange(match(CellShort, cell_order))
+  bounds <- which(as.character(l1seq$Level1[-1]) != as.character(l1seq$Level1[-nrow(l1seq)])) + 0.5
+  
+  if (style == "continuous") {
+    p <- ggplot(df_grid, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = log2FC), color = "white", linewidth = 0.4) +
+      scale_fill_gradient2(low = "#283593", mid = "white", high = "#B71C1C",
+                           midpoint = 0, na.value = "#EFEFEF")
+  } else {
+    p <- ggplot(df_grid, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = FcTier), color = "white", linewidth = 0.4) +
+      scale_fill_manual(values = default_tier_palette, na.value = "#EFEFEF")
+  }
+  
+  p <- p +
+    geom_vline(xintercept = bounds, color = "grey60", linewidth = 0.4) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      panel.border = element_rect(color = "black", linewidth = 0.6),
+      legend.title = element_blank(),
+      axis.text = element_text(size = 9, color = "black"),
+      axis.ticks = element_line(color = "black"),
+      axis.text.x = element_text(angle = 45, hjust = 1, color = "black"),
+      legend.text = element_text(color = "black"),
+      plot.margin = margin(5, 5, 5, 5)
+    ) +
+    labs(x = NULL, y = NULL)
+  return(p)
+}
+
+p_hm_cont <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "continuous")
+p_hm_disc <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "discrete")
