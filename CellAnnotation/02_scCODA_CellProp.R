@@ -963,9 +963,9 @@ plot_scCODA_bubble3 <- function(input_dir,
   return(p)
 }
 
-p_disc <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "discrete")# 这个的话 还是设置离散值 能够看懂明显颜色差距
-p_cont <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "continuous")#这个的话 差距不大 所以颜色梯度拉不开 按照 inclu prob 的数值去映射气泡图的大小
-p_hyb  <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "hybrid")#这个按照log FC的 数值去映射颜色 inclu prob的大小都一样
+p_disc <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "discrete")# intuitive differnece , logFC as color, inclusion probability as size (all same)
+p_cont <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "continuous")# not intuitive differnece , inclusion probability as size (all same)
+p_hyb  <- plot_scCODA_bubble3("./", "1011scCODA_condition_out.csv", style = "hybrid")#logFC as color, inclusion probability as size (all same)
 
 
 ######2 changing bubble as heatmap
@@ -1157,6 +1157,119 @@ plot_scCODA_heatmap <- function(input_dir,
     p <- ggplot(df_grid, aes(x = CellShort, y = Group)) +
       geom_tile(aes(fill = FcTier), color = "white", linewidth = 0.4) +
       scale_fill_manual(values = default_tier_palette, na.value = "#EFEFEF")
+  }
+  
+  p <- p +
+    geom_vline(xintercept = bounds, color = "grey60", linewidth = 0.4) +
+    theme_bw() +
+    theme(
+      panel.grid = element_blank(),
+      panel.border = element_rect(color = "black", linewidth = 0.6),
+      legend.title = element_blank(),
+      axis.text = element_text(size = 9, color = "black"),
+      axis.ticks = element_line(color = "black"),
+      axis.text.x = element_text(angle = 45, hjust = 1, color = "black"),
+      legend.text = element_text(color = "black"),
+      plot.margin = margin(5, 5, 5, 5)
+    ) +
+    labs(x = NULL, y = NULL)
+  return(p)
+}
+
+p_hm_cont <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "continuous")
+p_hm_disc <- plot_scCODA_heatmap("./", "1011scCODA_condition_out.csv", style = "discrete")
+
+######(3) Changing as same with cutoff (0.05, -0.05),log2FC as cutoff
+plot_scCODA_heatmap <- function(input_dir,
+                                csv_file,
+                                fc_cutoff = 0.05,
+                                pip_cutoff = 0.8,
+                                style = c("continuous", "discrete")) {
+  library(tidyverse)
+  library(tidyr)
+  style <- match.arg(style)
+  
+  group_raw_order <- c("KD", "JIA", "SLE", "Uncategorized", "Protein_homeostasis", "TBK1_IRF3",
+                       "Cytoskeleton_and_small_GTPase", "Negative_regulation_of_IFN-I", "Inborn_errors_of_cell_death",
+                       "Immune_metabolic", "Inflammasome_IL-1β", "Arachidonic acid metabolism",
+                       "Endolysosomal_nucleic_acid_sensing", "Ca2+_flux-PLC", "Osteoclast function", "NFKB pathway")
+  group_levels <- rev(group_raw_order)
+  
+  tier_levels <- c("< -2", "-2 ~ -1", "-0.05 ~ 0", "0.05 ~ 1", "1 ~ 2", "> 2", "n.s.")
+  default_tier_palette <- setNames(c("#283593", "#5C6BC0", "#BBDEFB", "#FFCCBC", "#E53935", "#B71C1C", "#EFEFEF"),
+                                   tier_levels)
+  
+  df_raw <- read_csv(paste0(input_dir, csv_file), show_col_types = FALSE)
+  
+  df_all <- df_raw %>%
+    mutate(
+      CellShort = case_when(
+        `Cell Type` %in% c("Naive CD4 T", "Naive CD8 T") ~ `Cell Type`,
+        TRUE ~ str_extract(`Cell Type`, "^[A-Za-z0-9]+")
+      ),
+      Level1 = case_when(
+        str_detect(`Cell Type`, "^DC")        ~ "DC",
+        str_detect(`Cell Type`, "^Mono")      ~ "Monocyte",
+        `Cell Type` == "pDC"                  ~ "pDC",
+        `Cell Type` == "LDG"                  ~ "LDG",
+        `Cell Type` == "Basophil"             ~ "Basophil",
+        str_detect(`Cell Type`, "^B")         ~ "B cell",
+        str_detect(`Cell Type`, "^Plasma")    ~ "Plasma",
+        str_detect(`Cell Type`, "^Naive CD4") ~ "Naive CD4 T",
+        str_detect(`Cell Type`, "^NnCD4T")    ~ "Non-naive CD4 T",
+        str_detect(`Cell Type`, "^Naive CD8") ~ "Naive CD8 T",
+        str_detect(`Cell Type`, "^NnCD8T")    ~ "Non-naive CD8 T",
+        str_detect(`Cell Type`, "^UTC")       ~ "UTC",
+        str_detect(`Cell Type`, "^NK")        ~ "NK"
+      ),
+      Level1 = factor(Level1, levels = c("DC","Monocyte","pDC","LDG","Basophil","B cell","Plasma",
+                                         "Naive CD4 T","Non-naive CD4 T","Naive CD8 T","Non-naive CD8 T","UTC","NK"))
+    )
+  
+  cell_order_full <- df_all %>%
+    distinct(Level1, CellShort) %>%
+    arrange(Level1, CellShort) %>%
+    pull(CellShort)
+  
+  df_filter <- df_all %>%
+    filter(Significant == TRUE, abs(log2FC) >= fc_cutoff, `Inclusion probability` >= pip_cutoff)
+  if (nrow(df_filter) == 0) stop("No cells pass filter.")
+  
+  df_sig <- df_filter %>%
+    mutate(
+      FcTier = case_when(
+        log2FC < -2 ~ "< -2", log2FC < -1 ~ "-2 ~ -1", log2FC < 0 ~ "-0.05 ~ 0",
+        log2FC < 1 ~ "0.05 ~ 1", log2FC < 2 ~ "1 ~ 2", TRUE ~ "> 2"
+      ),
+      FcTier = factor(FcTier, levels = tier_levels)
+    )
+  
+  # Drop cell columns that never have a qualifying hit -> narrower matrix
+  cell_order <- intersect(cell_order_full, df_sig$CellShort)
+  df_sig <- df_sig %>%
+    mutate(CellShort = factor(CellShort, levels = cell_order),
+           Group = factor(Group, levels = group_levels))
+  
+  # Complete only over the retained cells x all groups; empty combos become "n.s."
+  df_grid <- df_sig %>%
+    complete(CellShort, Group) %>%
+    mutate(FcTier = factor(if_else(is.na(FcTier), "n.s.", as.character(FcTier)), levels = tier_levels))
+  
+  l1seq <- df_all %>%
+    distinct(Level1, CellShort) %>%
+    filter(CellShort %in% cell_order) %>%
+    arrange(match(CellShort, cell_order))
+  bounds <- which(as.character(l1seq$Level1[-1]) != as.character(l1seq$Level1[-nrow(l1seq)])) + 0.5
+  
+  if (style == "continuous") {
+    p <- ggplot(df_grid, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = log2FC), color = "white", linewidth = 0.4) +
+      scale_fill_gradient2(low = "#283593", mid = "white", high = "#B71C1C",
+                           midpoint = 0, na.value = "#EFEFEF")
+  } else {
+    p <- ggplot(df_grid, aes(x = CellShort, y = Group)) +
+      geom_tile(aes(fill = FcTier), color = "white", linewidth = 0.4) +
+      scale_fill_manual(values = default_tier_palette, drop = FALSE)
   }
   
   p <- p +
